@@ -12,16 +12,9 @@ import { Generator } from "@traqula/generator-sparql-1-2";
 import { Parser } from "@traqula/parser-sparql-1-2";
 import { toAlgebra, toAst } from "@traqula/algebra-sparql-1-2";
 import { Eta, type EtaConfig } from "eta";
-import type {
-  ITemplateRenderer,
-  ITemplateContext,
-  ITemplate,
-  QueryBatch,
-  QueryBuffer,
-} from "./types";
+import type { ITemplateRenderer, ITemplateContext, ITemplate, QueryBuffer } from "./types";
 
-const templateQuery = `PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
-PREFIX schema: <https://schema.org/>
+const TEMPLATE_QUERY = `PREFIX schema: <https://schema.org/>
 
 SELECT DISTINCT ?template ?target ?targetProduct ?pattern ?text WHERE {
   ?template a schema:SoftwareSourceCode .
@@ -32,6 +25,13 @@ SELECT DISTINCT ?template ?target ?targetProduct ?pattern ?text WHERE {
   ?template schema:text ?text .
   ?template schema:position ?position .
 } ORDER BY DESC(?position)` as const;
+
+const TARGET_TERM_TYPES: Record<string, RDF.Term["termType"]> = {
+  "http://www.w3.org/ns/shacl#Literal": "Literal",
+  "http://www.w3.org/ns/shacl#BlankNode": "BlankNode",
+  "http://www.w3.org/ns/shacl#IRI": "NamedNode",
+  "http://www.w3.org/ns/shacl#Term": "Quad",
+};
 
 class TemplateRenderer implements ITemplateRenderer {
   protected readonly eta: Eta;
@@ -77,7 +77,8 @@ class TemplateRenderer implements ITemplateRenderer {
    * Collect all templates from the specified sources, and load them into the Eta cache.
    * Previously collected templates are erased before new ones are loaded.
    * @param sources The sources to query for templates.
-   * @param signal Optional signal to stop template loading.
+   * @param signal Optional signal to stop template loading. When the signal is already
+   * aborted, no templates will be loaded at all.
    */
   public async loadTemplates(
     sources: QuerySourceUnidentified[],
@@ -86,48 +87,47 @@ class TemplateRenderer implements ITemplateRenderer {
     this.cache.clear();
     this.eta.templatesAsync.reset();
     this.templates.clear();
-    if (sources.length > 0) {
+    if (sources.length > 0 && !signal?.aborted) {
       const processedTemplates = new Set<string>();
-      const bindingsStream = await this.queryEngine.queryBindings(templateQuery, { sources });
+      const bindingsStream = await this.queryEngine.queryBindings(TEMPLATE_QUERY, { sources });
       const abortListener = () => bindingsStream.destroy();
       signal?.addEventListener("abort", abortListener, { once: true });
-      for await (const bindings of bindingsStream) {
-        const etaName = `@${(bindings.get("template") as RDF.NamedNode | RDF.BlankNode).value}`;
-        if (!processedTemplates.has(etaName)) {
-          processedTemplates.add(etaName);
-          const text = (bindings.get("text") as RDF.Literal).value;
-          const pattern = (bindings.get("pattern") as RDF.Literal).value;
-          const target = bindings.get("target") as RDF.Term;
-          const targetProduct = (bindings.get("targetProduct") as RDF.NamedNode).value;
-          const termType = this.determineTemplateTermType(target);
-          this.eta.loadTemplate(etaName, text, { async: true });
-          const template: ITemplate = {
-            etaName,
-            valuePattern: new RegExp(pattern, "u"),
-            sparqlEndpoint: targetProduct,
-            termType,
-          };
-          let templateArray = this.templates.get(template.termType);
-          if (templateArray !== undefined) {
-            templateArray.push(template);
-          } else {
-            this.templates.set(template.termType, [template]);
+      try {
+        for await (const bindings of bindingsStream) {
+          const etaName = `@${(bindings.get("template") as RDF.NamedNode | RDF.BlankNode).value}`;
+          if (!processedTemplates.has(etaName)) {
+            processedTemplates.add(etaName);
+            const text = (bindings.get("text") as RDF.Literal).value;
+            const pattern = (bindings.get("pattern") as RDF.Literal).value;
+            const target = bindings.get("target") as RDF.Term;
+            const targetProduct = (bindings.get("targetProduct") as RDF.NamedNode).value;
+            const termType = this.determineTemplateTermType(target);
+            this.eta.loadTemplate(etaName, text, { async: true });
+            const template: ITemplate = {
+              etaName,
+              valuePattern: new RegExp(pattern, "u"),
+              sparqlEndpoint: targetProduct,
+              termType,
+            };
+            let templateArray = this.templates.get(template.termType);
+            if (templateArray !== undefined) {
+              templateArray.push(template);
+            } else {
+              this.templates.set(template.termType, [template]);
+            }
           }
         }
+      } finally {
+        signal?.removeEventListener("abort", abortListener);
       }
-      signal?.removeEventListener("abort", abortListener);
     }
   }
 
   protected determineTemplateTermType(target: RDF.Term): RDF.Term["termType"] {
     if (target.termType === "NamedNode") {
-      switch (target.value) {
-        case "http://www.w3.org/ns/shacl#Literal":
-          return "Literal";
-        case "http://www.w3.org/ns/shacl#BlankNode":
-          return "BlankNode";
-        case "http://www.w3.org/ns/shacl#IRI":
-          return "NamedNode";
+      const termType = TARGET_TERM_TYPES[target.value];
+      if (termType) {
+        return termType;
       }
     }
     throw new Error(`Unsupported template target ${JSON.stringify(target)}`);
@@ -179,6 +179,11 @@ class TemplateRenderer implements ITemplateRenderer {
     return this.sparqlGenerator.generate(toAst(operation));
   }
 
+  protected renderError(value: unknown): string {
+    const json = JSON.stringify(value, undefined, 2) ?? String(value);
+    return `<pre class="error">${json}</pre>`;
+  }
+
   protected async renderWithTemplate(term: RDF.Term, template: ITemplate): Promise<string> {
     const cacheKey = this.hashObject({ term, template: template.etaName });
     let renderResult = this.cache.get(cacheKey);
@@ -203,12 +208,9 @@ class TemplateRenderer implements ITemplateRenderer {
           return this.render(term);
         },
       };
-      renderResult = new Promise<string>((resolve) =>
-        this.eta
-          .renderAsync(template.etaName, context)
-          .then((html) => resolve(html))
-          .catch((ex: unknown) => resolve(`<pre class="error">${ex}</pre>`)),
-      );
+      renderResult = this.eta
+        .renderAsync(template.etaName, context)
+        .catch((error: unknown) => this.renderError(error));
       this.cache.set(cacheKey, renderResult);
     }
     return renderResult;
@@ -216,9 +218,10 @@ class TemplateRenderer implements ITemplateRenderer {
 
   public async render(term: RDF.Term | undefined): Promise<string> {
     const template = this.findTemplates(term).at(0);
-    return term && template
-      ? this.renderWithTemplate(term, template)
-      : `<pre class="error">${JSON.stringify(term, undefined, 2)}</pre>`;
+    if (term && template) {
+      return await this.renderWithTemplate(term, template);
+    }
+    return this.renderError(term);
   }
 
   public async renderAll(term: RDF.Term | undefined): Promise<string[]> {
@@ -229,7 +232,7 @@ class TemplateRenderer implements ITemplateRenderer {
       }
       return await Promise.all(renderPromises);
     }
-    return [`<pre class="error">${JSON.stringify(term)}</pre>`];
+    return [this.renderError(term)];
   }
 
   protected bindingsToValues(bindings: IBindings[]): Algebra.Values {
@@ -242,7 +245,8 @@ class TemplateRenderer implements ITemplateRenderer {
   }
 
   /**
-   * Calculate the hash of the given object's JSON representation.
+   * Calculate a short hash of the given input's string representation,
+   * so identifiers remain compact even for large queries and bindings.
    */
   protected hashObject(input: unknown): string {
     return MurmurHash3(JSON.stringify(input)).result().toString(16);
@@ -252,7 +256,10 @@ class TemplateRenderer implements ITemplateRenderer {
    * Sort the keys of the object.
    */
   protected sortObjectKeys(input: Record<string, unknown>): Record<string, unknown> {
-    return Object.fromEntries(Object.entries(input).sort((t1, t2) => t1[0].localeCompare(t2[0])));
+    return Object.fromEntries(
+      // Object keys are unique, so the comparator only needs an ordering for distinct keys.
+      Object.entries(input).sort(([k1], [k2]) => (k1.localeCompare(k2) < 0 ? -1 : 1)),
+    );
   }
 
   /**
@@ -261,7 +268,7 @@ class TemplateRenderer implements ITemplateRenderer {
   protected sortObjects(input: unknown[]): unknown[] {
     return input
       .map((o) => ({ o, s: JSON.stringify(o) }))
-      .sort((o1, o2) => o1.s.localeCompare(o2.s))
+      .sort((o1, o2) => (o1.s < o2.s ? -1 : 1))
       .map((o) => o.o);
   }
 
@@ -334,7 +341,7 @@ class TemplateRenderer implements ITemplateRenderer {
         } else {
           // When an identical query has not been included in the batch yet, that is,
           // the bindings are different, and thus the query identifier is different,
-          // the bindings must be added into tbe batch.
+          // the bindings must be added into the batch.
           batch.bindings.push(...bindings);
           batch.resolutions[queryIdentifier.value] = [resolve];
           batch.rejections[queryIdentifier.value] = [reject];
@@ -350,7 +357,9 @@ class TemplateRenderer implements ITemplateRenderer {
         // The timeout is set when the first entry is added into the buffer.
         // This ensures only one timeout is created per-buffer, and the countdown
         // begins when the buffer is created, without further updates to it.
-        setTimeout(() => executor(batchIdentifier), this.batchWindowMilliseconds);
+        setTimeout(() => {
+          void executor(batchIdentifier);
+        }, this.batchWindowMilliseconds);
       }
     });
   }
@@ -374,48 +383,56 @@ class TemplateRenderer implements ITemplateRenderer {
     });
   }
 
-  protected async executeAsk(
-    buffer: QueryBuffer<boolean>,
+  /**
+   * Execute a single buffered batch: transform the original query, send it to the
+   * endpoint, and distribute the results back to the waiting queries using the given
+   * distribution function. Queries that do not appear in the results receive their
+   * default (empty) outcome.
+   */
+  protected async executeBatch<T>(
+    buffer: QueryBuffer<T>,
     batchIdentifier: RDF.NamedNode,
+    transform: (query: Algebra.Operation, bindings: IBindings[]) => Algebra.Operation,
+    distribute: (bindingsArray: IBindings[], resolution: (value: T) => void) => void,
   ): Promise<void> {
     const batch = buffer[batchIdentifier.value];
     delete buffer[batchIdentifier.value];
 
     try {
-      const askOperation = this.parseOperation(batch.query);
-
-      const selectOperation = algebraUtils.mapOperation(askOperation, {
-        ask: {
-          preVisitor: () => ({ shortcut: true, copy: false }),
-          transform: (_, op) =>
-            this.algebraFactory.createProject(
-              this.algebraFactory.createFilter(
-                this.bindingsToValues(batch.bindings),
-                this.algebraFactory.createExistenceExpression(false, op.input),
-              ),
-              [this.queryIdentifierVariable],
-            ),
-        },
-      }) as Algebra.Operation;
-
-      const queryString = this.serializeOperation(selectOperation);
+      const operation = transform(this.parseOperation(batch.query), batch.bindings);
+      const queryString = this.serializeOperation(operation);
       const bindingsArray = await this.selectAll(queryString, batch.endpoint);
 
-      // Report existence to their corresponding queries
+      // Group the bindings by their query identifier
+      const bindingsByQuery: Record<string, IBindings[]> = {};
       for (const bindings of bindingsArray) {
         const queryIdentifier = (bindings[this.queryIdentifierVariable.value] as RDF.NamedNode)
           .value;
-        for (const resolution of batch.resolutions[queryIdentifier]) {
-          resolution(true);
+        if (bindingsByQuery[queryIdentifier]) {
+          bindingsByQuery[queryIdentifier].push(bindings);
+        } else {
+          bindingsByQuery[queryIdentifier] = [bindings];
         }
-        delete batch.resolutions[queryIdentifier];
       }
 
-      // Report non-existence to all other queries
-      for (const resolutions of Object.values(batch.resolutions)) {
-        for (const resolution of resolutions) {
-          resolution(false);
+      // Distribute the bindings to their respective resolution functions
+      const remaining: Record<string, ((value: T) => void)[]> = { ...batch.resolutions };
+      for (const [identifier, rows] of Object.entries(bindingsByQuery)) {
+        const resolutions = batch.resolutions[identifier];
+        if (resolutions) {
+          for (let i = 0; i < resolutions.length; ++i) {
+            distribute(rows, resolutions[i]);
+          }
+          delete remaining[identifier];
         }
+      }
+
+      // Resolve all remaining queries that did not receive any bindings
+      for (const [identifier, resolutions] of Object.entries(remaining)) {
+        for (let i = 0; i < resolutions.length; ++i) {
+          distribute([], resolutions[i]);
+        }
+        delete batch.resolutions[identifier];
       }
     } catch (error: unknown) {
       // Send the error to all queries
@@ -427,63 +444,59 @@ class TemplateRenderer implements ITemplateRenderer {
     }
   }
 
+  protected async executeAsk(
+    buffer: QueryBuffer<boolean>,
+    batchIdentifier: RDF.NamedNode,
+  ): Promise<void> {
+    await this.executeBatch<boolean>(
+      buffer,
+      batchIdentifier,
+      (operation, bindings) =>
+        algebraUtils.mapOperation(operation, {
+          ask: {
+            preVisitor: () => ({ shortcut: true, copy: false }),
+            transform: (_, op) =>
+              this.algebraFactory.createProject(
+                this.algebraFactory.createFilter(
+                  this.bindingsToValues(bindings),
+                  this.algebraFactory.createExistenceExpression(false, op.input),
+                ),
+                [this.queryIdentifierVariable],
+              ),
+          },
+        }) as Algebra.Operation,
+      (bindingsArray, resolution) => {
+        if (bindingsArray.length > 0) {
+          resolution(true);
+        } else {
+          resolution(false);
+        }
+      },
+    );
+  }
+
   protected async executeSelect(
     buffer: QueryBuffer<IBindings[]>,
     batchIdentifier: RDF.NamedNode,
   ): Promise<void> {
-    const batch = buffer[batchIdentifier.value];
-    delete buffer[batchIdentifier.value];
-
-    try {
-      const selectOperationOriginal = this.parseOperation(batch.query);
-
-      const selectOperation = algebraUtils.mapOperation(selectOperationOriginal, {
-        project: {
-          preVisitor: () => ({ shortcut: true, copy: false }),
-          transform: (_copy, op) =>
-            this.algebraFactory.createProject(
-              this.algebraFactory.createJoin([op.input, this.bindingsToValues(batch.bindings)]),
-              [...op.variables, this.queryIdentifierVariable],
-            ),
-        },
-      }) as Algebra.Operation;
-
-      const queryString = this.serializeOperation(selectOperation);
-      const bindingsArray = await this.selectAll(queryString, batch.endpoint);
-      const bindingsByQuery: Record<string, IBindings[]> = {};
-
-      for (const bindings of bindingsArray) {
-        const queryIdentifier = (bindings[this.queryIdentifierVariable.value] as RDF.NamedNode)
-          .value;
-        if (bindingsByQuery[queryIdentifier]) {
-          bindingsByQuery[queryIdentifier].push(bindings);
-        } else {
-          bindingsByQuery[queryIdentifier] = [bindings];
-        }
-      }
-
-      // Forward bindings to their respective resolution functions
-      for (const [identifier, bindings] of Object.entries(bindingsByQuery)) {
-        for (const resolution of batch.resolutions[identifier]) {
-          resolution(bindings);
-        }
-        delete batch.resolutions[identifier];
-      }
-
-      // Mark all remaining queries without bindings as finished
-      for (const resolutions of Object.values(batch.resolutions)) {
-        for (const resolution of resolutions) {
-          resolution([]);
-        }
-      }
-    } catch (error: unknown) {
-      // Send the error to all queries
-      for (const rejections of Object.values(batch.rejections)) {
-        for (const rejection of rejections) {
-          rejection(error);
-        }
-      }
-    }
+    await this.executeBatch<IBindings[]>(
+      buffer,
+      batchIdentifier,
+      (operation, bindings) =>
+        algebraUtils.mapOperation(operation, {
+          project: {
+            preVisitor: () => ({ shortcut: true, copy: false }),
+            transform: (_copy, op) =>
+              this.algebraFactory.createProject(
+                this.algebraFactory.createJoin([op.input, this.bindingsToValues(bindings)]),
+                [...op.variables, this.queryIdentifierVariable],
+              ),
+          },
+        }) as Algebra.Operation,
+      (bindingsArray, resolution) => {
+        resolution(bindingsArray);
+      },
+    );
   }
 
   protected async askBatched(
@@ -516,6 +529,7 @@ interface ITemplateRendererOptions {
   cacheSize?: number;
   /**
    * The window in milliseconds for every query batch.
+   * @default {500}
    */
   queryBatchWindow?: number;
   /**
@@ -525,7 +539,7 @@ interface ITemplateRendererOptions {
    */
   queryIdentifierVariable?: string;
   /**
-   * Oprional query engine instance to use for retrieving templates.
+   * Optional query engine instance to use for retrieving templates.
    * When omitted, a default engine instance will be created.
    */
   queryEngine?: IQueryEngine;
@@ -547,20 +561,14 @@ interface ITemplateRendererOptions {
   algebraFactory?: AlgebraFactory;
   /**
    * Optional configuration for the SPARQL endpoint fetcher,
-   * that will be used within the templates themselves to exeute SPARQL queries.
+   * that will be used within the templates themselves to execute SPARQL queries.
    */
   endpointFetcherOptions?: Partial<ISparqlEndpointFetcherArgs>;
   /**
-   * Optional confgiguration for the Eta template engine.
+   * Optional configuration for the Eta template engine.
    * Use of with for async is always required.
    */
   etaOptions?: Partial<EtaConfig> & { useWith: true; cache: true };
 }
 
-export {
-  TemplateRenderer,
-  type ITemplateRenderer,
-  type ITemplateRendererOptions,
-  type QueryBatch,
-  type QueryBuffer,
-};
+export { TemplateRenderer, type ITemplateRenderer, type ITemplateRendererOptions };

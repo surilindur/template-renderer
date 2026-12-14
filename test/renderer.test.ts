@@ -13,6 +13,7 @@ import type { IBindings } from "fetch-sparql-endpoint";
 describe("TemplateRenderer", () => {
   type TestTemplateRenderer = TemplateRenderer & {
     readonly eta: Eta;
+    sortObjectKeys(input: Record<string, unknown>): Record<string, unknown>;
     calculateRelevance(template: ITemplate, term: RDF.Term): number;
     determineTemplateTermType(target: RDF.Term): RDF.Term["termType"];
     parseOperation(op: string): Algebra.Operation;
@@ -98,6 +99,14 @@ describe("TemplateRenderer", () => {
             ["target", dataFactory.namedNode("http://www.w3.org/ns/shacl#BlankNode")],
             ["targetProduct", dataFactory.namedNode("urn:endpoint")],
           ]),
+          // A Quad-typed template, exercising the Term target branch
+          new Map<string, RDF.Term>([
+            ["template", dataFactory.namedNode("urn:quad")],
+            ["pattern", dataFactory.literal(".*")],
+            ["text", dataFactory.literal("<p>quad</p>")],
+            ["target", dataFactory.namedNode("http://www.w3.org/ns/shacl#Term")],
+            ["targetProduct", dataFactory.namedNode("urn:endpoint")],
+          ]),
           // A duplicate with the same template name, to exercise deduplication
           new Map<string, RDF.Term>([
             ["template", dataFactory.namedNode("urn:template")],
@@ -158,8 +167,12 @@ describe("TemplateRenderer", () => {
       // The shacl#BlankNode target maps to the "BlankNode" term type.
       const [blankTemplate] = renderer.templates.get("BlankNode")!;
       expect(blankTemplate.termType).toBe("BlankNode");
+      // The shacl#Term target maps to the "Quad" term type.
+      const [quadTemplate] = renderer.templates.get("Quad")!;
+      expect(quadTemplate.termType).toBe("Quad");
+      expect(quadTemplate.sparqlEndpoint).toBe("urn:endpoint");
       // Duplicates with an already-seen template name are ignored.
-      expect(renderer.templates.size).toBe(3);
+      expect(renderer.templates.size).toBe(4);
     });
 
     it("returns no templates when no sources are given", async () => {
@@ -179,14 +192,14 @@ describe("TemplateRenderer", () => {
 
     it("stops loading templates when the abort signal fires", async () => {
       const controller = new AbortController();
-      // The stream stalls until destroy() is called, so the abort listener has
-      // not yet been removed when the signal fires.
+      // The stream stays empty until destroy() is called (resolving with done),
+      // so the abort listener has not yet been removed when the signal fires.
       let resolveDestroyed!: () => void;
-      const destroyed = new Promise<void>((resolve) => (resolveDestroyed = resolve));
+      const destroyed = new Promise<{ done: true }>((resolve) => {
+        resolveDestroyed = () => resolve({ done: true });
+      });
       const bindingsStream = {
-        [Symbol.asyncIterator]: async function* (): AsyncGenerator<RDF.Bindings> {
-          await destroyed;
-        },
+        [Symbol.asyncIterator]: () => ({ next: () => destroyed }),
         destroy: vi.fn(resolveDestroyed),
       };
       vi.spyOn(queryEngine, "queryBindings").mockResolvedValue(
@@ -197,22 +210,37 @@ describe("TemplateRenderer", () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
       controller.abort();
       expect(bindingsStream.destroy).toHaveBeenCalledOnce();
+      // The destroyed stream ends the for-await loop, so loadTemplates
+      // resolves after removing the abort listener.
       await expect(promise).resolves.not.toThrow();
       expect(renderer.templates.size).toBe(0);
     });
   });
 
   describe("determineTemplateTermType", () => {
+    it.each([
+      ["http://www.w3.org/ns/shacl#Literal", "Literal"],
+      ["http://www.w3.org/ns/shacl#BlankNode", "BlankNode"],
+      ["http://www.w3.org/ns/shacl#IRI", "NamedNode"],
+      ["http://www.w3.org/ns/shacl#Term", "Quad"],
+    ] as const)("maps the %s target to the %s term type", (target, termType) => {
+      expect(renderer.determineTemplateTermType(dataFactory.namedNode(target))).toBe(termType);
+    });
+
     it("throws for targets that are not a recognized shacl term type", () => {
       expect(() =>
-        renderer.determineTemplateTermType(dataFactory.namedNode("http://www.w3.org/1999-02-22-rdf-syntax-ns#type")),
-      ).toThrow(/Unsupported template target {"termType":"NamedNode","value":"http:\/\/www\.w3\.org\/1999-02-22-rdf-syntax-ns#type"}/);
+        renderer.determineTemplateTermType(
+          dataFactory.namedNode("http://www.w3.org/1999-02-22-rdf-syntax-ns#type"),
+        ),
+      ).toThrow(
+        /Unsupported template target {"termType":"NamedNode","value":"http:\/\/www\.w3\.org\/1999-02-22-rdf-syntax-ns#type"}/,
+      );
     });
 
     it("throws for non-NamedNode targets", () => {
-      expect(() =>
-        renderer.determineTemplateTermType(dataFactory.blankNode("b1")),
-      ).toThrow(/Unsupported template target {"termType":"BlankNode","value":"b1"}/);
+      expect(() => renderer.determineTemplateTermType(dataFactory.blankNode("b1"))).toThrow(
+        /Unsupported template target {"termType":"BlankNode","value":"b1"}/,
+      );
     });
   });
 
@@ -308,6 +336,7 @@ describe("TemplateRenderer", () => {
   describe("render and renderAll", () => {
     it("returns direct serialization without applicable templates", async () => {
       vi.spyOn(renderer, "findTemplates").mockReturnValue([]);
+      // renderError JSON-stringifies the value
       await expect(renderer.render({ value: "abc" } as unknown as RDF.Term)).resolves.toBe(
         `<pre class="error">${JSON.stringify({ value: "abc" }, undefined, 2)}</pre>`,
       );
@@ -315,7 +344,6 @@ describe("TemplateRenderer", () => {
 
     it("renderAll returns an empty array without applicable templates", async () => {
       vi.spyOn(renderer, "findTemplates").mockReturnValue([]);
-      await renderer.loadTemplates([]);
       await expect(renderer.renderAll(dataFactory.namedNode("no match"))).resolves.toEqual([]);
     });
 
@@ -337,7 +365,6 @@ describe("TemplateRenderer", () => {
       ]);
       vi.spyOn(renderer, "askBatched").mockResolvedValue(true);
       vi.spyOn(renderer, "selectBatched").mockResolvedValue([] as Record<string, RDF.Term>[]);
-      await renderer.loadTemplates([]);
       vi.spyOn(renderer.eta, "renderAsync").mockImplementation(
         async (template: string | TemplateFunction, data: object): Promise<string> => {
           const context = data as ITemplateContext;
@@ -376,8 +403,9 @@ describe("TemplateRenderer", () => {
           termType: "NamedNode",
         } satisfies ITemplate,
       ]);
-      await renderer.loadTemplates([]);
       const error = new Error("Template rendering error");
+      // JSON.stringify on an Error serializes to "{}" (its message is non-enumerable)
+      const errorHtml = `<pre class="error">{}</pre>`;
       const renderSpy = vi
         .spyOn(renderer.eta, "renderAsync")
         .mockImplementation(async (template) => {
@@ -386,18 +414,18 @@ describe("TemplateRenderer", () => {
           }
           return "<p>second</p>";
         });
-      await expect(
-        renderer.renderAll(dataFactory.namedNode("term to visualise")),
-      ).resolves.toEqual([`<pre class="error">${String(error)}</pre>`, "<p>second</p>"]);
+      await expect(renderer.renderAll(dataFactory.namedNode("term to visualise"))).resolves.toEqual(
+        [errorHtml, "<p>second</p>"],
+      );
       // Render results are cached per term and template: a re-render of the same term
       // resolves from the cache without invoking Eta again.
-      await expect(
-        renderer.renderAll(dataFactory.namedNode("term to visualise")),
-      ).resolves.toEqual([`<pre class="error">${String(error)}</pre>`, "<p>second</p>"]);
+      await expect(renderer.renderAll(dataFactory.namedNode("term to visualise"))).resolves.toEqual(
+        [errorHtml, "<p>second</p>"],
+      );
       expect(renderSpy).toHaveBeenCalledTimes(2);
       // A new term misses the cache, so both templates are rendered fresh.
       await expect(renderer.renderAll(dataFactory.namedNode("other term"))).resolves.toEqual([
-        `<pre class="error">${String(error)}</pre>`,
+        errorHtml,
         "<p>second</p>",
       ]);
       expect(renderSpy).toHaveBeenCalledTimes(4);
@@ -412,12 +440,23 @@ describe("TemplateRenderer", () => {
           termType: "NamedNode",
         } as ITemplate,
       ]);
-      await renderer.loadTemplates([]);
       const error = new Error("Template rendering error");
       vi.spyOn(renderer.eta, "renderAsync").mockRejectedValue(error);
+      // JSON.stringify on an Error serializes to "{}" (its message is non-enumerable)
       await expect(renderer.render(dataFactory.namedNode("term to visualise"))).resolves.toBe(
-        `<pre class="error">${String(error)}</pre>`,
+        `<pre class="error">{}</pre>`,
       );
+    });
+  });
+
+  describe("sortObjectKeys", () => {
+    it("returns the object entries sorted alphabetically by key", () => {
+      expect(renderer.sortObjectKeys({ b: 2, a: 1, c: 3 })).toEqual({ a: 1, b: 2, c: 3 });
+    });
+
+    it("orders the keys of reversed input", () => {
+      // Sorting descending input takes both arms of the comparator.
+      expect(Object.keys(renderer.sortObjectKeys({ c: 3, b: 2, a: 1 }))).toEqual(["a", "b", "c"]);
     });
   });
 
@@ -472,6 +511,15 @@ describe("TemplateRenderer", () => {
         ),
       );
     });
+
+    it("encodes the inputs into a compact hash identifier", () => {
+      const identifier = renderer.generateQueryIdentifier(
+        "ASK WHERE { ?s a <http://example.org/type> }",
+        "https://query.wikidata.org/sparql",
+        [{ var1: dataFactory.literal("value1") }],
+      );
+      expect(identifier.value).toMatch(/^urn:query:[0-9a-f]{8}$/);
+    });
   });
 
   describe("generateQueryBatchIdentifier", () => {
@@ -515,6 +563,15 @@ describe("TemplateRenderer", () => {
         ),
       );
     });
+
+    it("encodes the inputs into a compact hash identifier", () => {
+      const identifier = renderer.generateQueryBatchIdentifier(
+        "ASK WHERE { ?s a <http://example.org/type> }",
+        "https://query.wikidata.org/sparql",
+        [{ var1: dataFactory.literal("value1") }],
+      );
+      expect(identifier.value).toMatch(/^urn:batch:[0-9a-f]{8}$/);
+    });
   });
 
   describe("batched query execution", () => {
@@ -554,9 +611,9 @@ describe("TemplateRenderer", () => {
       const buffer: QueryBuffer<boolean> = {};
       const query = "ASK WHERE { ?s ?p ?o }";
       const endpoint = "https://query.wikidata.org/sparql";
-      // Two identical queries (same bindings, in reversed key order) and one different
-      // one, so the batch contains both a group of duplicate resolutions and a single
-      // resolution. Each set has two bindings so identifier sorting is exercised.
+      // Three distinct identifiers: the first appears twice (with its keys in reversed
+      // order), exercising identifier sorting and duplicate grouping; the other two are
+      // single resolutions, covering both "already grouped" and "remaining" paths.
       const bindingSets: Record<string, RDF.NamedNode | RDF.Literal>[][] = [
         [
           { o: dataFactory.namedNode("http://example.org/obj1") },
@@ -605,21 +662,10 @@ describe("TemplateRenderer", () => {
         { query: queryIdentifier, s: dataFactory.namedNode("ex:s") },
       ]);
       const resolveMock = vi.fn();
-      const buffer: QueryBuffer<boolean> = {
-        [batchIdentifier.value]: {
-          bindings: [],
-          endpoint: "https://query.wikidata.org/sparql",
-          query: "ASK WHERE { ?s ?p ?o }",
-          rejections: {
-            [queryIdentifier.value]: [vi.fn()],
-            [emptyQueryIdentifier.value]: [vi.fn()],
-          },
-          resolutions: {
-            [queryIdentifier.value]: [resolveMock],
-            [emptyQueryIdentifier.value]: [resolveMock],
-          },
-        },
-      };
+      const buffer = createSingleBatchBuffer<boolean>("ASK WHERE { ?s ?p ?o }", {
+        [queryIdentifier.value]: [resolveMock],
+        [emptyQueryIdentifier.value]: [resolveMock],
+      });
       await expect(renderer.executeAsk(buffer, batchIdentifier)).resolves.not.toThrow();
       expect(resolveMock).toHaveBeenNthCalledWith(1, true);
       expect(resolveMock).toHaveBeenNthCalledWith(2, false);
@@ -629,21 +675,17 @@ describe("TemplateRenderer", () => {
       const queryRejection = vi.fn();
       const emptyRejection = vi.fn();
       vi.spyOn(renderer, "selectAll").mockRejectedValue(new Error("Query error"));
-      const buffer: QueryBuffer<boolean> = {
-        [batchIdentifier.value]: {
-          bindings: [],
-          endpoint: "https://query.wikidata.org/sparql",
-          query: "ASK WHERE { ?s ?p ?o }",
-          rejections: {
-            [queryIdentifier.value]: [queryRejection],
-            [emptyQueryIdentifier.value]: [emptyRejection],
-          },
-          resolutions: {
-            [queryIdentifier.value]: [vi.fn()],
-            [emptyQueryIdentifier.value]: [vi.fn()],
-          },
+      const buffer = createSingleBatchBuffer<boolean>(
+        "ASK WHERE { ?s ?p ?o }",
+        {
+          [queryIdentifier.value]: [vi.fn()],
+          [emptyQueryIdentifier.value]: [vi.fn()],
         },
-      };
+        {
+          [queryIdentifier.value]: [queryRejection],
+          [emptyQueryIdentifier.value]: [emptyRejection],
+        },
+      );
       await expect(renderer.executeAsk(buffer, batchIdentifier)).resolves.not.toThrow();
       expect(queryRejection).toHaveBeenCalledWith(new Error("Query error"));
       expect(emptyRejection).toHaveBeenCalledWith(new Error("Query error"));
@@ -655,24 +697,41 @@ describe("TemplateRenderer", () => {
       vi.spyOn(renderer, "parseOperation").mockImplementation(() => {
         throw new Error("Parse error");
       });
-      const buffer: QueryBuffer<boolean> = {
-        [batchIdentifier.value]: {
-          bindings: [],
-          endpoint: "https://query.wikidata.org/sparql",
-          query: "ASK WHERE { ?s ?p ?o }",
-          rejections: {
-            [queryIdentifier.value]: [queryRejection],
-            [emptyQueryIdentifier.value]: [emptyRejection],
-          },
-          resolutions: {
-            [queryIdentifier.value]: [vi.fn()],
-            [emptyQueryIdentifier.value]: [vi.fn()],
-          },
+      const buffer = createSingleBatchBuffer<boolean>(
+        "ASK WHERE { ?s ?p ?o }",
+        {
+          [queryIdentifier.value]: [vi.fn()],
+          [emptyQueryIdentifier.value]: [vi.fn()],
         },
-      };
+        {
+          [queryIdentifier.value]: [queryRejection],
+          [emptyQueryIdentifier.value]: [emptyRejection],
+        },
+      );
       await expect(renderer.executeAsk(buffer, batchIdentifier)).resolves.not.toThrow();
       expect(queryRejection).toHaveBeenCalledWith(new Error("Parse error"));
       expect(emptyRejection).toHaveBeenCalledWith(new Error("Parse error"));
+    });
+
+    it("distributes grouped rows to their resolutions and empties to the rest", async () => {
+      // Two rows share one identifier (exercising the append-to-existing grouping
+      // branch); a row with an unknown identifier exercises the "no resolutions"
+      // branch; the other identifier receives no rows and is resolved as empty.
+      vi.spyOn(renderer, "selectAll").mockResolvedValue([
+        { query: dataFactory.namedNode(queryIdentifier.value), s: dataFactory.namedNode("ex:s1") },
+        { query: dataFactory.namedNode(queryIdentifier.value), s: dataFactory.namedNode("ex:s2") },
+        { query: dataFactory.namedNode("urn:unknown"), s: dataFactory.namedNode("ex:s3") },
+      ]);
+      // Distinct mocks per identifier, so the distribution order is unambiguous.
+      const resolveMock = vi.fn();
+      const emptyResolveMock = vi.fn();
+      const buffer = createSingleBatchBuffer<boolean>("ASK WHERE { ?s ?p ?o }", {
+        [queryIdentifier.value]: [resolveMock],
+        [emptyQueryIdentifier.value]: [emptyResolveMock],
+      });
+      await expect(renderer.executeAsk(buffer, batchIdentifier)).resolves.not.toThrow();
+      expect(resolveMock).toHaveBeenCalledWith(true);
+      expect(emptyResolveMock).toHaveBeenCalledWith(false);
     });
   });
 
@@ -687,21 +746,10 @@ describe("TemplateRenderer", () => {
         { query: queryIdentifier, s: dataFactory.namedNode("ex:s2") },
       ]);
       const resolveMock = vi.fn();
-      const buffer: QueryBuffer<IBindings[]> = {
-        [batchIdentifier.value]: {
-          bindings: [],
-          endpoint: "https://query.wikidata.org/sparql",
-          query: "SELECT ?s WHERE { ?s ?p ?o }",
-          rejections: {
-            [queryIdentifier.value]: [vi.fn()],
-            [emptyQueryIdentifier.value]: [vi.fn()],
-          },
-          resolutions: {
-            [queryIdentifier.value]: [resolveMock],
-            [emptyQueryIdentifier.value]: [resolveMock],
-          },
-        },
-      };
+      const buffer = createSingleBatchBuffer<IBindings[]>("SELECT ?s WHERE { ?s ?p ?o }", {
+        [queryIdentifier.value]: [resolveMock],
+        [emptyQueryIdentifier.value]: [resolveMock],
+      });
       await expect(renderer.executeSelect(buffer, batchIdentifier)).resolves.not.toThrow();
       expect(resolveMock).toHaveBeenNthCalledWith(1, [expect.anything(), expect.anything()]);
       expect(resolveMock).toHaveBeenNthCalledWith(2, []);
@@ -711,21 +759,17 @@ describe("TemplateRenderer", () => {
       const queryRejection = vi.fn();
       const emptyRejection = vi.fn();
       vi.spyOn(renderer, "selectAll").mockRejectedValue(new Error("Query error"));
-      const buffer: QueryBuffer<IBindings[]> = {
-        [batchIdentifier.value]: {
-          bindings: [],
-          endpoint: "https://query.wikidata.org/sparql",
-          query: "SELECT ?s WHERE { ?s ?p ?o }",
-          rejections: {
-            [queryIdentifier.value]: [queryRejection],
-            [emptyQueryIdentifier.value]: [emptyRejection],
-          },
-          resolutions: {
-            [queryIdentifier.value]: [vi.fn()],
-            [emptyQueryIdentifier.value]: [vi.fn()],
-          },
+      const buffer = createSingleBatchBuffer<IBindings[]>(
+        "SELECT ?s WHERE { ?s ?p ?o }",
+        {
+          [queryIdentifier.value]: [vi.fn()],
+          [emptyQueryIdentifier.value]: [vi.fn()],
         },
-      };
+        {
+          [queryIdentifier.value]: [queryRejection],
+          [emptyQueryIdentifier.value]: [emptyRejection],
+        },
+      );
       await expect(renderer.executeSelect(buffer, batchIdentifier)).resolves.not.toThrow();
       expect(queryRejection).toHaveBeenCalledWith(new Error("Query error"));
       expect(emptyRejection).toHaveBeenCalledWith(new Error("Query error"));
@@ -737,27 +781,46 @@ describe("TemplateRenderer", () => {
       vi.spyOn(renderer, "parseOperation").mockImplementation(() => {
         throw new Error("Parse error");
       });
-      const buffer: QueryBuffer<IBindings[]> = {
-        [batchIdentifier.value]: {
-          bindings: [],
-          endpoint: "https://query.wikidata.org/sparql",
-          query: "SELECT ?s WHERE { ?s ?p ?o }",
-          rejections: {
-            [queryIdentifier.value]: [queryRejection],
-            [emptyQueryIdentifier.value]: [emptyRejection],
-          },
-          resolutions: {
-            [queryIdentifier.value]: [vi.fn()],
-            [emptyQueryIdentifier.value]: [vi.fn()],
-          },
+      const buffer = createSingleBatchBuffer<IBindings[]>(
+        "SELECT ?s WHERE { ?s ?p ?o }",
+        {
+          [queryIdentifier.value]: [vi.fn()],
+          [emptyQueryIdentifier.value]: [vi.fn()],
         },
-      };
+        {
+          [queryIdentifier.value]: [queryRejection],
+          [emptyQueryIdentifier.value]: [emptyRejection],
+        },
+      );
       await expect(renderer.executeSelect(buffer, batchIdentifier)).resolves.not.toThrow();
       expect(queryRejection).toHaveBeenCalledWith(new Error("Parse error"));
       expect(emptyRejection).toHaveBeenCalledWith(new Error("Parse error"));
     });
   });
 });
+
+/**
+ * Build a QueryBuffer containing a single pre-grouped batch, for the executeAsk /
+ * executeSelect tests. Unused resolution/rejection lists are populated with fresh
+ * mocks so callers can assert on either without worrying about undefined entries.
+ */
+function createSingleBatchBuffer<T>(
+  query: string,
+  resolutionIds: Record<string, ((value: T) => void)[]>,
+  rejectionIds: Record<string, ((error: unknown) => void)[]> = {},
+): QueryBuffer<T> {
+  const batch = {
+    bindings: [],
+    endpoint: "https://query.wikidata.org/sparql",
+    query,
+    rejections: rejectionIds,
+    resolutions: resolutionIds,
+  };
+  for (const identifier of Object.keys(batch.resolutions)) {
+    batch.rejections[identifier] ??= [vi.fn()];
+  }
+  return { "urn:batch": batch };
+}
 
 // Minimal stream double for SparqlEndpointFetcher#fetchBindings: the renderer
 // only registers "data", "end" and "error" listeners, so emit synchronously

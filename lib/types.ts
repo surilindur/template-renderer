@@ -16,9 +16,10 @@ interface ITemplateRenderer {
   /**
    * Load all templates from the specified sources.
    * @param sources The sources to query for templates.
-   * @returns The number of templates loaded.
+   * @param signal Optional signal to stop template loading. When the signal is already
+   * aborted, no templates will be loaded at all.
    */
-  loadTemplates: (sources: QuerySourceUnidentified[]) => Promise<void>;
+  loadTemplates: (sources: QuerySourceUnidentified[], signal?: AbortSignal) => Promise<void>;
   /**
    * Visualise the given RDF term using the loaded templates.
    * This method selects the first appropriate template and uses only that.
