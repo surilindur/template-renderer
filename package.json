@@ -25,7 +25,8 @@
     "format": "oxfmt",
     "lint": "oxlint",
     "test": "vitest run --project node",
-    "prepack": "yarn run build"
+    "prepack": "yarn run build",
+    "typecheck": "yarn tsc"
   },
   "dependencies": {
     "@comunica/query-sparql": "^5.0.0",
