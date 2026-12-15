@@ -1,0 +1,63 @@
+@prefix schema: <https://schema.org/> .
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix urn: <urn> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+urn:TemplateShape a sh:NodeShape ;
+    sh:targetClass schema:SoftwareSourceCode ;
+    sh:property [
+        sh:path schema:programmingLanguage ;
+        sh:hasValue "Eta" ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:name "programming language" ;
+        sh:description "Every template needs to declare Eta as the programming language"
+    ] ;
+        sh:property [
+        sh:path schema:codeSampleType ;
+        sh:or([ sh:hasValue "inline" ] [ sh:hasValue "partial" ]) ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:name "template type" ;
+        sh:description "Every template needs to declare the template type"
+    ] ;
+    sh:property [
+        sh:path schema:target ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:or([ sh:node sh:BlankNode ] [ sh:node sh:IRI ] [ sh:node sh:Literal ]) ;
+        sh:name "target type" ;
+        sh:description "The template should target literals, blank nodes or IRIs"
+    ] ;
+    sh:property [
+        sh:path schema:targetProduct ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:nodeKind sh:IRI ;
+        sh:name "target endpoint" ;
+        sh:description "The SPARQL endpoint that the template is targeting"
+    ] ;
+    sh:property [
+        sh:path schema:pattern ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:datatype xsd:string ;
+        sh:name "value matching pattern" ;
+        sh:description "The regular expression that the term value must match"
+    ] ;
+    sh:property [
+        sh:path schema:text ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:datatype xsd:string ;
+        sh:name "template content" ;
+        sh:description "The content of the template"
+    ] ;
+    sh:property [
+        sh:path schema:position ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:datatype xsd:integer ;
+        sh:name "value priority of the template" ;
+        sh:description "The template should declare its priority"
+    ] .
