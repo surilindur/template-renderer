@@ -1,8 +1,7 @@
 {
   "name": "Node.js & TypeScript",
-  "build": {
-    "dockerfile": "Containerfile"
-  },
+  "image": "mcr.microsoft.com/devcontainers/typescript-node:dev-26",
+  "onCreateCommand": "npm install --force --global corepack",
   "customizations": {
     "vscode": {
       "extensions": ["editorconfig.editorconfig", "github.vscode-github-actions", "oxc.oxc-vscode"],

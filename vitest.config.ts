@@ -13,16 +13,14 @@ export default defineConfig({
     coverage: {
       enabled: true,
       provider: "istanbul",
+      reporter: "text",
       thresholds: {
-        autoUpdate: true,
         branches: 100,
         functions: 100,
         lines: 100,
         perFile: true,
         statements: 100,
       },
-      include: ["lib/*.ts"],
-      exclude: ["lib/index.ts"],
     },
     projects: [
       ...browsers.map((browser) => ({
