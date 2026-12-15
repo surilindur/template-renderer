@@ -13,6 +13,7 @@ export default defineConfig({
     coverage: {
       enabled: true,
       provider: "istanbul",
+      reporter: "text",
       thresholds: {
         branches: 100,
         functions: 100,
