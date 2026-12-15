@@ -99,12 +99,12 @@ describe("TemplateRenderer", () => {
             ["target", dataFactory.namedNode("http://www.w3.org/ns/shacl#BlankNode")],
             ["targetProduct", dataFactory.namedNode("urn:endpoint")],
           ]),
-          // A Quad-typed template, exercising the Term target branch
+          // A Quad-typed template, exercising the Triple target branch
           new Map<string, RDF.Term>([
             ["template", dataFactory.namedNode("urn:quad")],
             ["pattern", dataFactory.literal(".*")],
             ["text", dataFactory.literal("<p>quad</p>")],
-            ["target", dataFactory.namedNode("http://www.w3.org/ns/shacl#Term")],
+            ["target", dataFactory.namedNode("http://www.w3.org/ns/shacl#Triple")],
             ["targetProduct", dataFactory.namedNode("urn:endpoint")],
           ]),
           // A duplicate with the same template name, to exercise deduplication

@@ -30,7 +30,7 @@ const TARGET_TERM_TYPES: Record<string, RDF.Term["termType"]> = {
   "http://www.w3.org/ns/shacl#Literal": "Literal",
   "http://www.w3.org/ns/shacl#BlankNode": "BlankNode",
   "http://www.w3.org/ns/shacl#IRI": "NamedNode",
-  "http://www.w3.org/ns/shacl#Term": "Quad",
+  "http://www.w3.org/ns/shacl#Triple": "Quad",
 };
 
 class TemplateRenderer implements ITemplateRenderer {
