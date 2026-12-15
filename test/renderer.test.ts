@@ -167,7 +167,7 @@ describe("TemplateRenderer", () => {
       // The shacl#BlankNode target maps to the "BlankNode" term type.
       const [blankTemplate] = renderer.templates.get("BlankNode")!;
       expect(blankTemplate.termType).toBe("BlankNode");
-      // The shacl#Term target maps to the "Quad" term type.
+      // The shacl#Triple target maps to the "Quad" term type.
       const [quadTemplate] = renderer.templates.get("Quad")!;
       expect(quadTemplate.termType).toBe("Quad");
       expect(quadTemplate.sparqlEndpoint).toBe("urn:endpoint");
@@ -222,7 +222,7 @@ describe("TemplateRenderer", () => {
       ["http://www.w3.org/ns/shacl#Literal", "Literal"],
       ["http://www.w3.org/ns/shacl#BlankNode", "BlankNode"],
       ["http://www.w3.org/ns/shacl#IRI", "NamedNode"],
-      ["http://www.w3.org/ns/shacl#Term", "Quad"],
+      ["http://www.w3.org/ns/shacl#Triple", "Quad"],
     ] as const)("maps the %s target to the %s term type", (target, termType) => {
       expect(renderer.determineTemplateTermType(dataFactory.namedNode(target))).toBe(termType);
     });
