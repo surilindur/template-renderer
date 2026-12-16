@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/surilindur/template-renderer/actions/workflows/ci.yml"><img alt="Workflow: CI" src=https://github.com/surilindur/template-renderer/actions/workflows/ci.yml/badge.svg?branch=main"></a>
+  <a href="https://github.com/surilindur/template-renderer/actions/workflows/ci.yml"><img alt="Workflow: CI" src="https://github.com/surilindur/template-renderer/actions/workflows/ci.yml/badge.svg?branch=main"></a>
   <a href="https://www.typescriptlang.org/"><img alt="TypeScript" src="https://img.shields.io/badge/%3C%2F%3E-TypeScript-%230074c1.svg"></a>
   <a href="https://opensource.org/licenses/AGPL-3.0"><img alt="License: AGPL-3.0" src="https://img.shields.io/badge/License-AGPL%203.0-%23663366.svg"></a>
 </p>
@@ -68,7 +68,6 @@ This template could then be declared in RDF as follows:
     schema:pattern "^." ;
     schema:programmingLanguage "Eta" ;
     schema:codeSampleType "inline" ;
-    schema:target sh:IRI ;
     schema:position 0 ;
     schema:text "{template file content as string}" ;
     schema:targetProduct <https://localhost/sparq> .
